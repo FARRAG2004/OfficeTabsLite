@@ -1,92 +1,63 @@
-# Draws the Office Tabs Lite icon (a sheet with three tabs) and packs it into a
-# multi-size .ico (16..256 px, PNG entries). Usage: make-icon.ps1 <out.ico> [preview.png]
+# Three overlapping tab silhouettes. Render at 4x for clean small taskbar sizes.
 param([Parameter(Mandatory)] [string] $OutIco, [string] $PreviewPng)
-
 Add-Type -AssemblyName System.Drawing
-
-function New-RoundRect([single]$x, [single]$y, [single]$w, [single]$h, [single]$r) {
-    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $d = 2 * $r
-    $p.AddArc($x, $y, $d, $d, 180, 90)
-    $p.AddArc($x + $w - $d, $y, $d, $d, 270, 90)
-    $p.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90)
-    $p.AddArc($x, $y + $h - $d, $d, $d, 90, 90)
-    $p.CloseFigure()
-    return $p
-}
-
-# Draws on a 256x256 design grid, scaled to $size.
 function Draw-Icon([int]$size) {
-    $bmp = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = 'AntiAlias'
-    $g.PixelOffsetMode = 'HighQuality'
-    $g.Clear([System.Drawing.Color]::Transparent)
-    $g.ScaleTransform($size / 256.0, $size / 256.0)
-
-    $Rgb = { param($r, $gr, $b, $a = 255) [System.Drawing.Color]::FromArgb($a, $r, $gr, $b) }
-
-    # glossy green disc: bright lime toward the top-left, deep green at the rim
-    $disc = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $disc.AddEllipse(8, 8, 240, 240)
-    $pg = New-Object System.Drawing.Drawing2D.PathGradientBrush $disc
-    $pg.CenterPoint = New-Object System.Drawing.PointF 104, 84
-    $pg.CenterColor = & $Rgb 170 235 60
-    $pg.SurroundColors = @(& $Rgb 34 118 22)
-    $g.FillPath($pg, $disc)
-    $g.DrawEllipse((New-Object System.Drawing.Pen (& $Rgb 28 96 18), 4), 10, 10, 236, 236)
-
-    # three file cards fanned behind (blue, green, orange) with a folded corner and text lines
-    $cards = @(
-        @{ X = 50;  Y = 66; A = -14; Top = (& $Rgb 70 140 240); Bottom = (& $Rgb 25 85 200) },
-        @{ X = 93;  Y = 52; A = 0;   Top = (& $Rgb 60 190 100); Bottom = (& $Rgb 20 130 60) },
-        @{ X = 136; Y = 66; A = 14;  Top = (& $Rgb 250 130 60); Bottom = (& $Rgb 215 75 30) }
-    )
-    foreach ($cd in $cards) {
-        $state = $g.Save()
-        $g.TranslateTransform($cd.X + 35, $cd.Y + 45)
-        $g.RotateTransform($cd.A)
-        $card = New-RoundRect -35 -45 70 90 9
-        $fill = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.PointF 0, -45), (New-Object System.Drawing.PointF 0, 45), $cd.Top, $cd.Bottom
-        $g.FillPath($fill, $card)
-        $fold = New-Object System.Drawing.Drawing2D.GraphicsPath
-        $fold.AddPolygon(@((New-Object System.Drawing.PointF 15, -45), (New-Object System.Drawing.PointF 35, -25), (New-Object System.Drawing.PointF 15, -25)))
-        $g.FillPath((New-Object System.Drawing.SolidBrush (& $Rgb 255 255 255 110)), $fold)
-        foreach ($ly in -18, -6, 6) {
-            $g.FillPath((New-Object System.Drawing.SolidBrush (& $Rgb 255 255 255 200)), (New-RoundRect -22 $ly 40 6 3))
-        }
+    $large = [Drawing.Bitmap]::new(4*$size,4*$size)
+    $g = [Drawing.Graphics]::FromImage($large)
+    $g.SmoothingMode='AntiAlias'
+    $g.ScaleTransform($size/64.0,$size/64.0)
+    $tab = [Drawing.Drawing2D.GraphicsPath]::new()
+    $tab.AddArc(0,0,42,42,180,90)
+    $tab.AddLine(21,0,66,0)
+    $tab.AddBezier(66,0,86,0,86,23,106,23)
+    $tab.AddLine(106,23,161,23)
+    $tab.AddArc(140,23,42,42,270,90)
+    $tab.AddArc(132,95,50,50,0,90)
+    $tab.AddArc(0,95,50,50,90,90)
+    $tab.CloseFigure()
+    foreach($layer in @(
+        @{X=63;Y=13;A='#AF92FF';B='#5222D7'},
+        @{X=37;Y=55;A='#52D6FF';B='#2155F8'},
+        @{X=11;Y=97;A='#2BE7D8';B='#084AD7'}
+    )){
+        $state=$g.Save()
+        $g.TranslateTransform($layer.X,$layer.Y)
+        $fill=[Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.Point]::new(20,1),[Drawing.Point]::new(135,155),[Drawing.ColorTranslator]::FromHtml($layer.A),[Drawing.ColorTranslator]::FromHtml($layer.B))
+        $fill.WrapMode="TileFlipXY"
+        $g.FillPath($fill,$tab)
+        $fill.Dispose()
+        $edge=[Drawing.Pen]::new([Drawing.Color]::FromArgb(145,255,255,255),2)
+        $g.DrawPath($edge,$tab)
+        $edge.Dispose()
+        $g.SetClip($tab)
+        $glint=[Drawing.Drawing2D.GraphicsPath]::new()
+        $glint.AddBezier(0,114,45,72,103,119,182,40)
+        $glint.AddLine(182,40,182,160)
+        $glint.AddLine(182,160,0,160)
+        $glint.CloseFigure()
+        $shade=[Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(55,22,36,181))
+        $g.FillPath($shade,$glint)
+        $shade.Dispose()
+        $glint.Dispose()
         $g.Restore($state)
     }
-
-    # white tab in front: a tab on the top-left joined to a wide body
-    $front = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $front.AddPath((New-RoundRect 40 112 84 40 10), $false)
-    $front.AddPath((New-RoundRect 40 132 176 76 14), $false)
-    $front.FillMode = 'Winding'
-    $shadow = New-Object System.Drawing.SolidBrush (& $Rgb 0 50 0 60)
-    $state = $g.Save(); $g.TranslateTransform(0, 5); $g.FillPath($shadow, $front); $g.Restore($state)
-    $frontFill = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.PointF 0, 112), (New-Object System.Drawing.PointF 0, 208), ([System.Drawing.Color]::White), (& $Rgb 226 232 240)
-    $g.FillPath($frontFill, $front)
-
-    # window dots on the tab and two text lines on the body
-    $dots = @((& $Rgb 232 72 60), (& $Rgb 246 190 40), (& $Rgb 60 182 72))
-    for ($i = 0; $i -lt 3; $i++) { $g.FillEllipse((New-Object System.Drawing.SolidBrush $dots[$i]), 54 + $i * 18, 121, 12, 12) }
-    $text = New-Object System.Drawing.SolidBrush (& $Rgb 70 85 110)
-    $g.FillPath($text, (New-RoundRect 62 158 132 12 6))
-    $g.FillPath($text, (New-RoundRect 62 180 92 12 6))
-
-    # gloss highlight across the top of the disc
-    $gloss = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $gloss.AddEllipse(46, 18, 164, 70)
-    $glossFill = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.PointF 0, 18), (New-Object System.Drawing.PointF 0, 88), (& $Rgb 255 255 255 150), (& $Rgb 255 255 255 0)
-    $g.FillPath($glossFill, $gloss)
-
+    $line=[Drawing.Pen]::new([Drawing.Color]::White,15)
+    $line.StartCap='Round'; $line.EndCap='Round'
+    $g.DrawLine($line,52,163,148,163)
+    $g.DrawLine($line,52,196,105,196)
+    $line.Dispose()
+    $tab.Dispose()
     $g.Dispose()
+    $bmp = [Drawing.Bitmap]::new($size,$size)
+    $g=[Drawing.Graphics]::FromImage($bmp)
+    $g.InterpolationMode='HighQualityBicubic'
+    $g.PixelOffsetMode='HighQuality'
+    $g.DrawImage($large,0,0,$size,$size)
+    $g.Dispose()
+    $large.Dispose()
     return $bmp
 }
 
-# Sizes below 256 are stored as classic 32-bit DIBs (PNG entries at small sizes are not
-# understood by GDI+ and some older shell code); 256 is stored as PNG.
 function Get-DibBytes([System.Drawing.Bitmap]$bmp) {
     $s = $bmp.Width
     $rect = New-Object System.Drawing.Rectangle 0, 0, $s, $s

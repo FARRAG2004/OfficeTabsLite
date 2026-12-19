@@ -6,7 +6,7 @@
 // Build:
 //   csc /target:winexe /out:OfficeTabsLite-Center.exe /win32icon:OfficeTabsLite.ico ^
 //       /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
-//       /r:OfficeTabsLite.dll Center.cs
+//       /r:OfficeTabsLite.dll /resource:../assets/icon-256.png,Brand.png Glass.cs Center.cs
 
 using System;
 using System.Diagnostics;
@@ -19,8 +19,8 @@ using OfficeTabsLite;
 
 [assembly: AssemblyTitle("Office Tabs Lite Center")]
 [assembly: AssemblyProduct("Office Tabs Lite")]
-[assembly: AssemblyVersion("2.9.6.0")]
-[assembly: AssemblyFileVersion("2.9.6.0")]
+[assembly: AssemblyVersion("2.10.2.0")]
+[assembly: AssemblyFileVersion("2.10.2.0")]
 
 namespace OfficeTabsLiteCenter
 {
@@ -40,207 +40,231 @@ namespace OfficeTabsLiteCenter
 
     internal class CenterForm : Form
     {
-        const string Version = "2.9.6";
-        static readonly Color NavBack = Color.FromArgb(243, 243, 243);
-        static readonly Color Accent = Color.FromArgb(43, 87, 154);
-        static readonly Color Muted = Color.FromArgb(105, 105, 105);
-
-        readonly Label[] _navItems;
+        const string Version = "2.10.2";
+        static readonly Color Muted = Glass.Muted;
+        readonly GlassButton[] _navItems;
         readonly Panel[] _pages;
-        readonly Panel _navBar = new Panel();
-
         readonly CheckBox[] _enable = new CheckBox[3];
         readonly CheckBox[] _reset = new CheckBox[3];
         readonly RadioButton _rounded = new RadioButton(), _trapezoid = new RadioButton(), _flat = new RadioButton();
-        readonly CheckBox _group = new CheckBox(), _icons = new CheckBox(), _doubleClick = new CheckBox(), _hideSingle = new CheckBox(), _barBottom = new CheckBox();
+        readonly SwitchRow _group = new SwitchRow("",null), _icons = new SwitchRow("",null),
+            _doubleClick = new SwitchRow("",null), _hideSingle = new SwitchRow("",null), _barBottom = new SwitchRow("",null);
         readonly TabStrip _preview = new TabStrip();
         readonly RadioButton _closeAsk = new RadioButton(), _closeFile = new RadioButton(), _closeAll = new RadioButton();
-        readonly CheckBox _restore = new CheckBox(), _ctrlTab = new CheckBox(), _wheel = new CheckBox();
+        readonly SwitchRow _restore = new SwitchRow("",null), _ctrlTab = new SwitchRow("",null), _wheel = new SwitchRow("",null);
+        readonly Bitmap brand;
 
         public CenterForm()
         {
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleDimensions = new SizeF(96F,96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             Text = "Office Tabs Lite Center";
-            Font = new Font("Segoe UI", 9.75f);
-            ClientSize = new Size(700, 500);
+            Font = new Font("Segoe UI",10f);
+            ForeColor=Glass.Ink;
+            ClientSize = new Size(840,548);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.White;
+            DoubleBuffered=true;
+            BackColor=Color.AliceBlue;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-
-            // bottom bar: OK / Cancel / Apply
-            var bottom = new Panel { Dock = DockStyle.Bottom, Height = 58, BackColor = NavBack };
-            bottom.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Color.FromArgb(215, 215, 215) });
-            var version = new Label { Text = "Office Tabs Lite " + Version, ForeColor = Muted, AutoSize = true, Location = new Point(16, 21) };
-            var ok = MakeButton("OK", 380, true);
-            var cancel = MakeButton("Cancel", 485, false);
-            var apply = MakeButton("Apply", 590, false);
-            ok.Click += delegate { if (ApplyChanges()) Close(); };
-            cancel.Click += delegate { Close(); };
-            apply.Click += delegate { ApplyChanges(); };
-            AcceptButton = ok;
-            CancelButton = cancel;
-            bottom.Controls.AddRange(new Control[] { version, ok, cancel, apply });
-
-            // left navigation
-            var nav = new Panel { Dock = DockStyle.Left, Width = 160, BackColor = NavBack };
-            _navBar.BackColor = Accent;
-            _navBar.Size = new Size(4, 30);
-            nav.Controls.Add(_navBar);
-            string[] names = { "General", "Appearance", "Behavior", "Advanced", "About" };
-            _navItems = new Label[names.Length];
-            for (int i = 0; i < names.Length; i++)
+            using(var file=typeof(CenterForm).Assembly.GetManifestResourceStream("Brand.png"))
+            using(var img=Image.FromStream(file))brand=new Bitmap(img);
+            Controls.Add(Logo(21,31,42));
+            Controls.Add(Caption("Office Tabs Lite",72,38,12.5f,Glass.Ink,true));
+            string[] names={"General","Appearance","Behavior","Advanced","About"};
+            string[] glyphs={"\uE80F","\uE790","\uE765","\uE9E9","\uE946"};
+            _navItems=new GlassButton[names.Length];
+            for(int i=0;i<names.Length;i++)
             {
-                int index = i;
-                var item = new Label
-                {
-                    Text = names[i], AutoSize = false, Size = new Size(150, 36), Location = new Point(10, 18 + i * 44),
-                    Font = new Font("Segoe UI", 13f), TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand
-                };
-                item.Click += delegate { ShowPage(index); };
-                _navItems[i] = item;
-                nav.Controls.Add(item);
+                int index=i;
+                var item=new GlassButton { Text=names[i],Glyph=glyphs[i],Size=new Size(184,44),
+                    Location=new Point(17,102+i*51),Font=new Font("Segoe UI Semibold",10.75f) };
+                item.Click+=delegate{ShowPage(index);};
+                Controls.Add(item); _navItems[i]=item;
             }
-
-            // pages
-            var content = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
-            _pages = new[] { BuildGeneral(), BuildAppearance(), BuildBehavior(), BuildAdvanced(), BuildAbout() };
-            foreach (Panel p in _pages) content.Controls.Add(p);
-
-            Controls.Add(content);
-            Controls.Add(nav);
-            Controls.Add(bottom);
-            ResumeLayout(false);
-
+            Controls.Add(Caption("Version "+Version,28,494,9.25f,Glass.Ink,false));
+            _pages=new[]{BuildGeneral(),BuildAppearance(),BuildBehavior(),BuildAdvanced(),BuildAbout()};
+            foreach(Panel page in _pages) Controls.Add(page);
+            var ok=MakeButton("OK",698,477,100,true);
+            var apply=MakeButton("Apply",478,477,100,false);
+            var cancel=MakeButton("Cancel",588,477,100,false);
+            ok.Click+=delegate{if(ApplyChanges())Close();};
+            apply.Click+=delegate{if(ApplyChanges())ShowSaved();};
+            cancel.Click+=delegate{Close();};
+            AcceptButton=ok; CancelButton=cancel;
+            Controls.AddRange(new Control[]{apply,cancel,ok,_saved});
+            _savedTimer.Tick+=delegate{_savedTimer.Stop();_saved.Visible=false;};
+            ResumeLayout(true);
             LoadValues();
             ShowPage(0);
         }
 
-        // ---------- pages ----------
+        readonly Label _saved=new Label { Text="Changes saved",AutoSize=true,Visible=false,
+            Location=new Point(250,486),BackColor=Color.Transparent,ForeColor=Color.FromArgb(10,104,90) };
+        readonly Timer _savedTimer=new Timer { Interval=1800 };
+        void ShowSaved(){_saved.Visible=true;_savedTimer.Stop();_savedTimer.Start();}
+
+        protected override void OnLoad(EventArgs e)
+        {
+            BackgroundImage=Glass.Wallpaper(ClientSize);
+            BackgroundImageLayout=ImageLayout.None;
+            base.OnLoad(e);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing)
+            {
+                _savedTimer.Dispose();
+                if(brand!=null)brand.Dispose();
+                if(BackgroundImage!=null)BackgroundImage.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        PictureBox Logo(int x,int y,int size)
+        {
+            return new PictureBox {Image=brand,Location=new Point(x,y),Size=new Size(size,size),
+                BackColor=Color.Transparent,SizeMode=PictureBoxSizeMode.Zoom};
+        }
+
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        static extern uint PrivateExtractIcons(string file,int index,int width,int height,
+            out IntPtr icon,IntPtr ids,uint count,uint flags);
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+
+        static Image AppImage(int i)
+        {
+            string exe=new[]{"WINWORD.EXE","EXCEL.EXE","POWERPNT.EXE"}[i];
+            foreach(string root in new[]{Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                      Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)})
+                foreach(string dir in new[]{@"Microsoft Office\root\Office16",@"Microsoft Office\Office16",@"Microsoft Office\Office15"})
+                {
+                    try
+                    {
+                        string path=Path.Combine(root,dir,exe);
+                        if(!File.Exists(path))continue;
+                        IntPtr h;
+                        if(PrivateExtractIcons(path,0,64,64,out h,IntPtr.Zero,1,0)==1 && h!=IntPtr.Zero)
+                        {
+                            try { using(var icon=Icon.FromHandle(h))return icon.ToBitmap(); }
+                            finally { DestroyIcon(h); }
+                        }
+                        using(var icon=Icon.ExtractAssociatedIcon(path))return icon.ToBitmap();
+                    }
+                    catch { }
+                }
+            return null;
+        }
+
         Panel BuildGeneral()
         {
-            Panel p = NewPage("General Options");
-            AddSection(p, "Enable Office Tabs Lite for", 64);
-            for (int i = 0; i < 3; i++)
+            var p=NewPage("General");
+            AddNote(p,"Choose which Office apps show document tabs.",62);
+            for(int i=0;i<3;i++)
             {
-                _enable[i] = new CheckBox { Text = "Enable tabs for " + TabsSettings.Apps[i], AutoSize = true, Location = new Point(28, 100 + i * 32) };
+                _enable[i]=new SwitchRow("Microsoft "+TabsSettings.Apps[i],AppImage(i))
+                {
+                    Location=new Point(28,109+i*89),Size=new Size(548,76),
+                    Font=new Font("Segoe UI Semibold",12f)
+                };
                 p.Controls.Add(_enable[i]);
             }
-            AddNote(p, "Changes take effect the next time you open the app.", 205);
+            var info=new Label {Text="\uE946",Location=new Point(29,389),AutoSize=true,
+                BackColor=Color.Transparent,ForeColor=Glass.Blue,Font=new Font("Segoe MDL2 Assets",12f)};
+            p.Controls.Add(info);
+            p.Controls.Add(Caption("Restart each app to apply changes.",56,387,10f,Muted,false));
             return p;
+        }
+
+        static void PlaceSwitch(Panel p,SwitchRow item,string text,int y)
+        {
+            item.Text=text;
+            item.Location=new Point(30,y);
+            item.Size=new Size(542,30);
+            p.Controls.Add(item);
         }
 
         Panel BuildAppearance()
         {
-            Panel p = NewPage("Appearance");
-            AddSection(p, "Tab style", 64);
-            _rounded.Text = "Rounded"; _trapezoid.Text = "Trapezoid"; _flat.Text = "Flat";
-            RadioButton[] radios = { _rounded, _trapezoid, _flat };
-            for (int i = 0; i < radios.Length; i++)
+            Panel p=NewPage("Appearance");
+            AddSection(p,"Tab style",68);
+            _rounded.Text="Rounded"; _trapezoid.Text="Trapezoid"; _flat.Text="Flat";
+            var choices=new[]{_rounded,_trapezoid,_flat};
+            for(int i=0;i<choices.Length;i++)
             {
-                radios[i].AutoSize = true;
-                radios[i].Location = new Point(28 + i * 120, 98);
-                radios[i].CheckedChanged += delegate { UpdatePreview(); };
-                p.Controls.Add(radios[i]);
+                choices[i].AutoSize=true;
+                choices[i].Location=new Point(31+i*153,100);
+                choices[i].CheckedChanged+=delegate{UpdatePreview();};
+                p.Controls.Add(choices[i]);
             }
-
-            var frame = new Panel { Location = new Point(28, 132), Size = new Size(470, 36), BorderStyle = BorderStyle.FixedSingle };
-            _preview.Dock = DockStyle.Fill;
+            var frame=new Panel {Location=new Point(30,137),Size=new Size(542,36)};
+            _preview.Dock=DockStyle.Fill;
             frame.Controls.Add(_preview);
             p.Controls.Add(frame);
-            AddNote(p, "Preview - click a tab to see how the selected tab looks.", 172);
-
-            AddSection(p, "Options", 205);
-            _group.Text = "One taskbar button for all files (one-window look)";
-            _icons.Text = "Show file icons on tabs";
-            _doubleClick.Text = "Double-click empty space to open a new file";
-            _hideSingle.Text = "Hide the tab bar when only one file is open";
-            _barBottom.Text = "Show the tab bar below the document instead of above";
-            CheckBox[] checks = { _group, _icons, _doubleClick, _hideSingle, _barBottom };
-            for (int i = 0; i < checks.Length; i++)
-            {
-                checks[i].AutoSize = true;
-                checks[i].Location = new Point(28, 240 + i * 30);
-                p.Controls.Add(checks[i]);
-            }
-            _icons.CheckedChanged += delegate { UpdatePreview(); };
-            AddNote(p, "Open Office windows pick up these changes within a few seconds.", 400);
+            AddNote(p,"Select a tab to preview the active style.",181);
+            AddSection(p,"Display options",217);
+            PlaceSwitch(p,_group,"Group files under one taskbar button",247);
+            PlaceSwitch(p,_icons,"Show file icons",281);
+            PlaceSwitch(p,_doubleClick,"Double-click empty space to open a new file",315);
+            PlaceSwitch(p,_hideSingle,"Hide the bar when only one file is open",349);
+            PlaceSwitch(p,_barBottom,"Place tabs below the document",383);
+            _icons.CheckedChanged+=delegate{UpdatePreview();};
             return p;
         }
 
         Panel BuildBehavior()
         {
-            Panel p = NewPage("Behavior");
-            AddSection(p, "When I close a window (X) with several files open", 64);
-            _closeAsk.Text = "Ask me each time";
-            _closeFile.Text = "Close only that file";
-            _closeAll.Text = "Close all files";
-            RadioButton[] radios = { _closeAsk, _closeFile, _closeAll };
-            for (int i = 0; i < radios.Length; i++)
+            Panel p=NewPage("Behavior");
+            AddSection(p,"When closing a window with several files open",74);
+            _closeAsk.Text="Ask me each time";
+            _closeFile.Text="Close only the current file";
+            _closeAll.Text="Close all files";
+            var choices=new[]{_closeAsk,_closeFile,_closeAll};
+            for(int i=0;i<choices.Length;i++)
             {
-                radios[i].AutoSize = true;
-                radios[i].Location = new Point(28, 98 + i * 28);
-                p.Controls.Add(radios[i]);
+                choices[i].AutoSize=true;
+                choices[i].Location=new Point(31,112+i*32);
+                p.Controls.Add(choices[i]);
             }
-
-            AddSection(p, "Startup", 190);
-            _restore.Text = "Reopen the files that were open last time";
-            _restore.AutoSize = true;
-            _restore.Location = new Point(28, 224);
-            p.Controls.Add(_restore);
-
-            AddSection(p, "Keyboard and mouse", 268);
-            _ctrlTab.Text = "Ctrl+Tab / Ctrl+Shift+Tab switch to the next / previous tab";
-            _wheel.Text = "Mouse wheel over the tab bar switches tabs";
-            CheckBox[] checks = { _ctrlTab, _wheel };
-            for (int i = 0; i < checks.Length; i++)
-            {
-                checks[i].AutoSize = true;
-                checks[i].Location = new Point(28, 302 + i * 30);
-                p.Controls.Add(checks[i]);
-            }
+            AddSection(p,"Startup",220);
+            PlaceSwitch(p,_restore,"Reopen files from the previous session",251);
+            AddSection(p,"Keyboard and mouse",302);
+            PlaceSwitch(p,_ctrlTab,"Switch tabs with Ctrl+Tab and Ctrl+Shift+Tab",335);
+            PlaceSwitch(p,_wheel,"Switch tabs with the mouse wheel over the bar",373);
             return p;
         }
 
         Panel BuildAdvanced()
         {
-            Panel p = NewPage("Advanced Options");
-            AddSection(p, "Reset component configuration", 64);
-            for (int i = 0; i < 3; i++)
+            Panel p=NewPage("Advanced");
+            AddSection(p,"Reset configuration",75);
+            AddNote(p,"Re-enable tabs and clear Office’s add-in disable records for selected apps.",112);
+            for(int i=0;i<3;i++)
             {
-                _reset[i] = new CheckBox { Text = "Reset Tabs for " + TabsSettings.Apps[i] + " configuration", AutoSize = true, Location = new Point(28, 100 + i * 32) };
+                _reset[i]=new CheckBox {Text="Reset "+TabsSettings.Apps[i],AutoSize=true,Location=new Point(31,154+i*33)};
                 p.Controls.Add(_reset[i]);
             }
-            AddNote(p, "Turns the add-in back on for that app and clears the records that make\n" +
-                       "Office disable it after a crash or a slow start. Applied with OK or Apply.", 200);
-
-            AddSection(p, "Repair Office Tabs Lite", 255);
-            var repair = new Button { Text = "Repair Office Tabs Lite...", Size = new Size(210, 32), Location = new Point(28, 290) };
-            repair.Click += delegate { Repair(); };
+            AddSection(p,"Repair installation",277);
+            AddNote(p,"Reinstall the add-in and enable tabs in all three Office apps.",314);
+            var repair=MakeButton("Repair Office Tabs Lite…",30,358,211,false);
+            repair.Click+=delegate{Repair();};
             p.Controls.Add(repair);
             return p;
         }
 
         Panel BuildAbout()
         {
-            Panel p = NewPage(null);
-            var logo = new PictureBox { Location = new Point(28, 28), Size = new Size(64, 64), SizeMode = PictureBoxSizeMode.Zoom };
-            try { logo.Image = new Icon(Icon, 64, 64).ToBitmap(); } catch { }
-            p.Controls.Add(logo);
-            p.Controls.Add(new Label { Text = "Office Tabs Lite", Font = new Font("Segoe UI", 16f, FontStyle.Bold), AutoSize = true, Location = new Point(108, 30) });
-            p.Controls.Add(new Label { Text = "Version " + Version, ForeColor = Muted, AutoSize = true, Location = new Point(110, 66) });
-            p.Controls.Add(new Label
-            {
-                Text = "Adds a tab for every open file to Word, Excel and PowerPoint, right under the\n" +
-                       "ribbon, and keeps all files of an app under one taskbar button.\n\n" +
-                       "Click a tab to switch files, x or middle-click to close one, + to open a new one.\n" +
-                       "Ctrl+Tab or the mouse wheel moves between tabs; right-click a tab for more.",
-                AutoSize = true, Location = new Point(28, 120)
-            });
-            AddNote(p, "Original work. Not affiliated with Microsoft or ExtendOffice.", 240);
+            Panel p=NewPage("About");
+            p.Controls.Add(Logo(30,87,80));
+            p.Controls.Add(Caption("Office Tabs Lite",126,96,17f,Glass.Ink,true));
+            p.Controls.Add(Caption("Version "+Version,128,134,10f,Muted,false));
+            AddSection(p,"Using tabs",204);
+            AddNote(p,"Click a tab to switch files. Middle-click to close a tab.",244);
+            AddNote(p,"Select + to create a file. Right-click a tab for more actions.",279);
+            AddNote(p,"Use Ctrl+Tab to move forward and Ctrl+Shift+Tab to go back.",314);
+            AddNote(p,"Independent project. Not affiliated with Microsoft or ExtendOffice.",390);
             return p;
         }
 
@@ -350,53 +374,90 @@ namespace OfficeTabsLiteCenter
         }
 
         // ---------- helpers ----------
+        // DoubleBuffered only covers a form's own drawing. Compose child
+        // controls too so the user sees a complete page in one paint pass.
+        // This style is limited to the standalone Center, never Office windows.
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                const int WS_EX_COMPOSITED = 0x02000000;
+                var cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_COMPOSITED;
+                return cp;
+            }
+        }
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")]
+        static extern bool RedrawWindow(IntPtr window, IntPtr rect, IntPtr region, uint flags);
+
+        int _currentPage = -1;
         void ShowPage(int index)
         {
-            for (int i = 0; i < _pages.Length; i++)
+            if (index == _currentPage) return;
+            int previous = _currentPage;
+            const int WM_SETREDRAW = 0x000B;
+            bool batch = IsHandleCreated && Visible && previous >= 0;
+            if (batch) SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            SuspendLayout();
+            try
             {
-                _pages[i].Visible = i == index;
-                _navItems[i].Font = new Font("Segoe UI", 13f, i == index ? FontStyle.Bold : FontStyle.Regular);
-                _navItems[i].ForeColor = i == index ? Color.Black : Color.FromArgb(70, 70, 70);
+                // Keep the previous page covering the background until its
+                // replacement has been created, laid out and brought forward.
+                _pages[index].Visible = true;
+                _pages[index].BringToFront();
+                if (previous >= 0)
+                {
+                    _pages[previous].Visible = false;
+                    _navItems[previous].Selected = false;
+                    _navItems[previous].Invalidate();
+                }
+                _currentPage = index;
+                _navItems[index].Selected = true;
+                _navItems[index].Invalidate();
             }
-            _navBar.Location = new Point(0, _navItems[index].Top + 3);
-            _pages[index].BringToFront();
+            finally
+            {
+                try { ResumeLayout(true); }
+                finally
+                {
+                    if (batch && IsHandleCreated)
+                    {
+                        SendMessage(Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                        // RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+                        RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, 0x0185);
+                    }
+                }
+            }
+        }
+
+        static Label Caption(string text,int x,int y,float size,Color color,bool bold)
+        {
+            return new Label {Text=text,Location=new Point(x,y),AutoSize=true,BackColor=Color.Transparent,
+                ForeColor=color,Font=new Font(bold?"Segoe UI Semibold":"Segoe UI",size),UseMnemonic=false};
         }
 
         Panel NewPage(string title)
         {
-            var p = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Visible = false };
-            if (title != null)
-            {
-                var logo = new PictureBox { Location = new Point(24, 18), Size = new Size(28, 28), SizeMode = PictureBoxSizeMode.Zoom };
-                try { logo.Image = new Icon(Icon, 32, 32).ToBitmap(); } catch { }
-                p.Controls.Add(logo);
-                p.Controls.Add(new Label { Text = title, Font = new Font("Segoe UI", 13f), AutoSize = true, Location = new Point(58, 19) });
-            }
+            var p=new SettingsPage {Location=new Point(218,16),Size=new Size(605,443),Visible=false};
+            p.Controls.Add(Caption(title,25,16,20f,Glass.Ink,true));
             return p;
         }
 
-        static void AddSection(Panel page, string text, int y)
+        static void AddSection(Panel p,string text,int y)
         {
-            page.Controls.Add(new Label { Text = text, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), AutoSize = true, Location = new Point(22, y) });
-            page.Controls.Add(new Panel { BackColor = Color.FromArgb(215, 215, 215), Location = new Point(22, y + 26), Size = new Size(500, 1) });
+            p.Controls.Add(Caption(text,27,y,11.5f,Glass.Ink,true));
         }
-
-        static void AddNote(Panel page, string text, int y)
+        static void AddNote(Panel p,string text,int y)
         {
-            page.Controls.Add(new Label { Text = text, ForeColor = Muted, AutoSize = true, Location = new Point(28, y) });
+            p.Controls.Add(Caption(text,28,y,10f,Muted,false));
         }
-
-        static Button MakeButton(string text, int x, bool primary)
+        static Button MakeButton(string text,int x,int y,int width,bool primary)
         {
-            var b = new Button { Text = text, Size = new Size(95, 32), Location = new Point(x, 13) };
-            if (primary)
-            {
-                b.BackColor = Accent;
-                b.ForeColor = Color.White;
-                b.FlatStyle = FlatStyle.Flat;
-                b.FlatAppearance.BorderColor = Accent;
-            }
-            return b;
+            return new GlassButton {Text=text,Location=new Point(x,y),Size=new Size(width,38),
+                Font=new Font("Segoe UI Semibold",10f),Primary=primary};
         }
     }
 }

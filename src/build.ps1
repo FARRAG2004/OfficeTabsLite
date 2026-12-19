@@ -23,10 +23,11 @@ Invoke-Csc @("/target:library", "/out:$build\OfficeTabsLite.dll",
 
 Invoke-Csc @("/target:winexe", "/out:$build\OfficeTabsLite-Center.exe", "/win32icon:$icon",
              "/r:System.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll",
-             "/r:$build\OfficeTabsLite.dll", "$root\src\Center.cs") "Center app"
+             "/resource:$root\assets\icon-256.png,Brand.png", "/r:$build\OfficeTabsLite.dll", "$root\src\Glass.cs", "$root\src\Center.cs") "Center app"
 
 Invoke-Csc @("/target:winexe", "/out:$root\dist\OfficeTabsLite-Setup.exe", "/win32icon:$icon",
              "/r:System.dll", "/r:System.Windows.Forms.dll",
+             "/resource:$icon,OfficeTabsLite.ico",
              "/resource:$build\OfficeTabsLite.dll,OfficeTabsLite.dll",
              "/resource:$build\OfficeTabsLite-Center.exe,OfficeTabsLite-Center.exe",
              "$root\src\Installer.cs") "installer"

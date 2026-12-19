@@ -45,6 +45,7 @@ Output goes to `build\` (add-in DLL and Center) and `dist\` (installer).
 | --- | --- |
 | `src/OfficeTabsLite.cs` | COM add-in: tab strip (custom task pane), window grouping, menu, settings |
 | `src/Center.cs` | Settings app |
+| `src/Glass.cs` | Center background, navigation, buttons and switches |
 | `src/Installer.cs` | Self-contained installer (embeds the DLL and the Center) |
 | `src/build.ps1` | Build script |
 | `src/make-icon.ps1` | Generates `assets/OfficeTabsLite.ico` |

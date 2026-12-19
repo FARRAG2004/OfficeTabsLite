@@ -29,7 +29,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("OfficeTabsLite")]
 [assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("2.9.6.0")]
+[assembly: AssemblyFileVersion("2.10.2.0")]
 [assembly: ComVisible(false)]
 
 namespace OfficeTabsLite
@@ -2014,9 +2014,9 @@ namespace OfficeTabsLite
         public static readonly Color ExcelAccent = Color.FromArgb(33, 115, 70);
         public static readonly Color PowerPointAccent = Color.FromArgb(196, 67, 37);
 
-        private static readonly Color StripTop    = Color.FromArgb(242, 242, 242);
-        private static readonly Color StripBottom = Color.FromArgb(230, 230, 230);
-        private static readonly Color Border      = Color.FromArgb(188, 188, 188);
+        private static readonly Color StripTop    = Color.FromArgb(242, 248, 255);
+        private static readonly Color StripBottom = Color.FromArgb(221, 232, 249);
+        private static readonly Color Border      = Color.FromArgb(183, 202, 227);
         private static readonly Color CloseHover  = Color.FromArgb(232, 17, 35);
         private const int Slant = 12;   // width of the slanted edge of trapezoid tabs
         private static readonly Dictionary<string, Bitmap> IconCache = new Dictionary<string, Bitmap>();
@@ -2172,8 +2172,7 @@ namespace OfficeTabsLite
                 _items = new List<TabItem> { Sample("1", "Report", ".docx"), Sample("2", "Budget", ".xlsx"),
                                              Sample("3", "Lecture slides", ".pptx") };
                 _items[1].Modified = true;   // shows the unsaved-changes dot
-                _mine = "1";
-                NoteNewTabs();
+                _mine = "1"; // Render sample tabs immediately, even on the first paint.
             }
             Relayout();
         }
@@ -2560,9 +2559,9 @@ namespace OfficeTabsLite
                 else { top = Mix(tint, Color.White, 0.65); bottom = Mix(tint, Color.White, 0.80); }
                 outline = Mix(tint, Border, 0.4);
             }
-            else if (active) { top = Mix(accent, Color.White, 0.80); bottom = Color.White; outline = Mix(accent, Border, 0.45); }
-            else if (hover) { top = Color.FromArgb(253, 253, 253); bottom = Color.FromArgb(242, 242, 242); outline = Border; }
-            else { top = Color.FromArgb(236, 236, 236); bottom = Color.FromArgb(222, 222, 222); outline = Border; }
+            else if (active) { top = Color.White; bottom = Mix(accent, Color.White, 0.92); outline = Mix(accent, Border, 0.78); }
+            else if (hover) { top = Color.White; bottom = Color.FromArgb(239, 249, 255); outline = Border; }
+            else { top = Color.FromArgb(180, Color.White); bottom = Color.FromArgb(100, Color.White); outline = Color.FromArgb(200, Color.White); }
 
             using (GraphicsPath path = TabPath(r))
             {
@@ -2598,7 +2597,7 @@ namespace OfficeTabsLite
             Rectangle c = _closeRects[i];
             var textRect = new Rectangle(textLeft, r.Top, Math.Max(0, c.Left - 4 - textLeft), r.Height);
             TextRenderer.DrawText(g, item.Caption, active ? _activeFont : _tabFont, textRect,
-                active ? Color.FromArgb(30, 30, 30) : Color.FromArgb(70, 70, 70),
+                active ? Color.FromArgb(22, 39, 76) : Color.FromArgb(53, 73, 105),
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
@@ -2656,12 +2655,12 @@ namespace OfficeTabsLite
                 path.AddArc(p.Right - 2 * rad, p.Bottom - 2 * rad, 2 * rad, 2 * rad, 0, 90);
                 path.AddArc(p.Left, p.Bottom - 2 * rad, 2 * rad, 2 * rad, 90, 90);
                 path.CloseFigure();
-                using (var b = new SolidBrush(_hoverPlus ? Color.White : Color.FromArgb(238, 238, 238)))
+                using (var b = new SolidBrush(_hoverPlus ? _accent : Color.FromArgb(185, Color.White)))
                     g.FillPath(b, path);
-                using (var pen = new Pen(_hoverPlus ? Color.FromArgb(150, 150, 150) : Border))
+                using (var pen = new Pen(_hoverPlus ? _accent : Color.White))
                     g.DrawPath(pen, path);
             }
-            using (var pp = new Pen(Color.FromArgb(85, 85, 85), 1.6f))
+            using (var pp = new Pen(_hoverPlus ? Color.White : _accent, 1.6f))
             {
                 int cx = p.Left + p.Width / 2, cy = p.Top + p.Height / 2;
                 g.DrawLine(pp, cx - 5, cy, cx + 5, cy);

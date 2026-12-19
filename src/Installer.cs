@@ -7,7 +7,7 @@
 //   csc /target:winexe /out:OfficeTabsLite-Setup.exe /win32icon:OfficeTabsLite.ico ^
 //       /r:System.dll /r:System.Windows.Forms.dll ^
 //       /resource:OfficeTabsLite.dll,OfficeTabsLite.dll ^
-//       /resource:OfficeTabsLite-Center.exe,OfficeTabsLite-Center.exe Installer.cs
+//       /resource:OfficeTabsLite-Center.exe,OfficeTabsLite-Center.exe /resource:OfficeTabsLite.ico,OfficeTabsLite.ico Installer.cs
 // Switches: /silent, /uninstall, /repair
 
 using System;
@@ -20,14 +20,18 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Office Tabs Lite Setup")]
 [assembly: AssemblyProduct("Office Tabs Lite")]
-[assembly: AssemblyVersion("2.9.6.0")]
-[assembly: AssemblyFileVersion("2.9.6.0")]
+[assembly: AssemblyVersion("2.10.2.0")]
+[assembly: AssemblyFileVersion("2.10.2.0")]
 
 namespace OfficeTabsLiteSetup
 {
     internal static class Program
     {
-        const string Version    = "2.9.6";
+        const string Version    = "2.10.2";
+        const string IconFile = "OfficeTabsLite-" + Version + ".ico";
+        [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+        static extern void SHChangeNotify(int change, uint flags, string path, IntPtr extra);
+
         const string CenterFile = "OfficeTabsLite-Center.exe";
         const string ShortcutName = "Office Tabs Lite Center.lnk";
         const string SetupFile  = "OfficeTabsLite-Setup.exe";
@@ -118,6 +122,9 @@ namespace OfficeTabsLiteSetup
             // The Center may be the program running this repair; its file is then in use but current.
             try { ExtractResource(CenterFile, Path.Combine(BinDir, CenterFile)); } catch (IOException) { }
 
+            // A versioned icon path avoids stale Explorer thumbnails after upgrades.
+            ExtractResource("OfficeTabsLite.ico", Path.Combine(BinDir, IconFile));
+
             // 1) managed COM in-proc servers, per-user (HKCU\Software\Classes):
             //    the add-in itself and the tab strip control its task panes host.
             //    Written to both registry views so 64-bit and 32-bit Office find them.
@@ -185,9 +192,10 @@ namespace OfficeTabsLiteSetup
             Type t = lnk.GetType();
             t.InvokeMember("TargetPath", BindingFlags.SetProperty, null, lnk, new object[] { target });
             t.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, lnk, new object[] { Path.GetDirectoryName(target) });
-            t.InvokeMember("IconLocation", BindingFlags.SetProperty, null, lnk, new object[] { target + ",0" });
+            t.InvokeMember("IconLocation", BindingFlags.SetProperty, null, lnk, new object[] { Path.Combine(BinDir,IconFile) + ",0" });
             t.InvokeMember("Description", BindingFlags.SetProperty, null, lnk, new object[] { "Office Tabs Lite settings" });
             t.InvokeMember("Save", BindingFlags.InvokeMethod, null, lnk, null);
+            SHChangeNotify(0x2000, 5, lnkPath, IntPtr.Zero); // SHCNE_UPDATEITEM, SHCNF_PATHW
             Marshal.ReleaseComObject(lnk);
             Marshal.ReleaseComObject(shell);
         }
