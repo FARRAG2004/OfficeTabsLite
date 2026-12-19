@@ -29,7 +29,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("OfficeTabsLite")]
 [assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("2.9.2.0")]
+[assembly: AssemblyFileVersion("2.9.6.0")]
 [assembly: ComVisible(false)]
 
 namespace OfficeTabsLite
@@ -63,8 +63,10 @@ namespace OfficeTabsLite
         [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        public static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int max);
+        [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc proc, IntPtr data);
+        [DllImport("oleacc.dll")]
+        public static extern int AccessibleObjectFromWindow(IntPtr window, uint objectId, ref Guid iid,
+            [MarshalAs(UnmanagedType.IDispatch)] out object result);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int max);
         public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
@@ -430,6 +432,8 @@ namespace OfficeTabsLite
         private dynamic _ribbon;      // IRibbonUI callback object
         private ICTPFactory _factory; // creates the per-window tab strip panes
         private Timer _timer;         // keeps the tab strips in sync with open windows
+        private bool _stopping, _syncing, _changingWindow, _checkingSelection;
+        private readonly HashSet<Timer> _pending = new HashSet<Timer>();
         private bool _barVisible = true;
         private readonly Dictionary<string, CustomTaskPane> _panes = new Dictionary<string, CustomTaskPane>();
         private readonly HashSet<string> _failed = new HashSet<string>();
@@ -445,6 +449,7 @@ namespace OfficeTabsLite
         private readonly HashSet<IntPtr> _taskbarHidden = new HashSet<IntPtr>();
         private readonly HashSet<IntPtr> _noAnimation = new HashSet<IntPtr>();
         private List<string> _labels = new List<string>();
+        private List<string> _ribbonKeys = new List<string>();
         private TabsSettings _settings = new TabsSettings();
         private string _defaultExt = ".docx";   // extension for unsaved files of this app
         private string _appName = "Word";
@@ -469,6 +474,7 @@ namespace OfficeTabsLite
         // ---------- IDTExtensibility2 ----------
         public void OnConnection(object Application, ext_ConnectMode ConnectMode, object AddInInst, ref Array custom)
         {
+            _stopping = false;
             _app = Application;
             _addInInst = AddInInst;
             Current = this;
@@ -485,15 +491,22 @@ namespace OfficeTabsLite
 
         public void OnDisconnection(ext_DisconnectMode RemoveMode, ref Array custom)
         {
-            StopTimer();
-            StopWatching();
-            RemoveAllPanes();
+            StopCallbacks();
+            // Office owns the panes during host teardown. Only delete live panes
+            // when the user unloads this add-in while Office is still running.
+            if (RemoveMode == ext_DisconnectMode.ext_dm_UserClosed) RemoveAllPanes();
+            else _panes.Clear();
             RestoreTaskbar();
+            _taskbar = null;
             _factory = null;
             _ribbon = null;
             _addInInst = null;
             _app = null;
-            if (Current == this) Current = null;
+            // Excel can stay alive after Quit while unreachable automation wrappers
+            // still hold references. Queue their cleanup once, after dropping our
+            // roots. Never forcibly release shared Office objects or block its STA.
+            if (_appName == "Excel" && RemoveMode == ext_DisconnectMode.ext_dm_HostShutdown)
+                GC.Collect();
         }
 
         public void OnAddInsUpdate(ref Array custom) { }
@@ -503,11 +516,23 @@ namespace OfficeTabsLite
             Later(1500, RestoreSession);
         }
 
-        public void OnBeginShutdown(ref Array custom) { StopTimer(); StopWatching(); }
+        public void OnBeginShutdown(ref Array custom) { StopCallbacks(); }
+
+        private void StopCallbacks()
+        {
+            _stopping = true;
+            if (Current == this) Current = null;
+            StopTimer();
+            foreach (Timer t in _pending) t.Dispose();
+            _pending.Clear();
+            StopWatching();
+            _closeAllowed.Clear();
+        }
 
         // ---------- ICustomTaskPaneConsumer ----------
         public void CTPFactoryAvailable(ICTPFactory CTPFactoryInst)
         {
+            if (_stopping) return;
             _factory = CTPFactoryInst;
             if (_timer == null)
             {
@@ -527,11 +552,13 @@ namespace OfficeTabsLite
         }
 
         // Runs an action once, after the current Office call has returned.
-        private static void Later(int ms, MethodInvoker action)
+        private void Later(int ms, MethodInvoker action)
         {
+            if (_stopping) return;
             var t = new Timer();
+            _pending.Add(t);
             t.Interval = Math.Max(1, ms);
-            t.Tick += delegate { t.Stop(); t.Dispose(); try { action(); } catch { } };
+            t.Tick += delegate { _pending.Remove(t); t.Dispose(); try { if (!_stopping) action(); } catch { } };
             t.Start();
         }
 
@@ -596,7 +623,19 @@ namespace OfficeTabsLite
 
         public int GetDocCount(object control)
         {
-            _labels = CollectLabels();
+            // Excel reorders Application.Windows on activation. Keep the keys
+            // from the same snapshot as the labels for the ribbon callbacks.
+            var labels = new List<string>();
+            var keys = new List<string>();
+            foreach (object w in GetWindows())
+            {
+                string key = KeyOf(w);
+                if (key == null || keys.Contains(key)) continue;
+                labels.Add(CaptionOf(w));
+                keys.Add(key);
+            }
+            _ribbonKeys = keys;
+            _labels = labels;
             return _labels.Count;
         }
 
@@ -608,12 +647,14 @@ namespace OfficeTabsLite
 
         public int GetSelectedDoc(object control)
         {
-            return ActiveIndex();
+            try { return Math.Max(0, _ribbonKeys.IndexOf(KeyOf((object)((dynamic)_app).ActiveWindow))); }
+            catch { return 0; }
         }
 
         public void OnSelectDoc(object control, string selectedId, int selectedIndex)
         {
-            ActivateAt(selectedIndex);
+            if (selectedIndex >= 0 && selectedIndex < _ribbonKeys.Count)
+                ActivateTab(_ribbonKeys[selectedIndex]);
             Invalidate();
         }
 
@@ -623,72 +664,81 @@ namespace OfficeTabsLite
 
         public void OnNew(object control)
         {
-            try { ((dynamic)_app).Documents.Add(); }
-            catch {
-                try { ((dynamic)_app).Workbooks.Add(); }
-                catch {
-                    try { ((dynamic)_app).Presentations.Add(); } catch { }
-                }
+            if (Busy) return;
+            _changingWindow = true;
+            try
+            {
+                dynamic app = _app;
+                if (_appName == "Word") app.Documents.Add();
+                else if (_appName == "Excel") app.Workbooks.Add();
+                else app.Presentations.Add();
             }
+            catch { }
+            finally { _changingWindow = false; }
             Invalidate();
         }
 
         // ---------- tab strip (called by TabStrip) ----------
+        // Word can pump messages during activation and modal prompts.
+        private bool Busy
+        {
+            get { return _stopping || _syncing || _closingTabs || _changingWindow || _checkingSelection || _app == null; }
+        }
+
         internal void ActivateTab(string key)
         {
-            object w = FindWindow(key);
-            if (w == null) return;
-            if (_barVisible && _activeKey != null && _activeKey != key)
-                CopyPlacement(RootOf(_activeKey), RootOf(key));
-            try { ((dynamic)w).Activate(); } catch { }
+            if (Busy) return;
+            _changingWindow = true;
+            try
+            {
+                object w = FindWindow(key);
+                if (w == null || _stopping) return;
+                if (_barVisible && _activeKey != null && _activeKey != key)
+                    CopyPlacement(RootOf(_activeKey), RootOf(key));
+                if (!_stopping) ((dynamic)w).Activate();
+            }
+            catch { }
+            finally { _changingWindow = false; }
             Sync();
         }
 
         internal void CloseTab(string key)
         {
-            object w = FindWindow(key);
-            if (w == null) return;
-            dynamic doc = DocOf(w);
-            if (PinStore.Get(key, PathOf(doc))) return;   // pinned: must be unpinned first
-            _closingTabs = true;
-            try
-            {
-                // Nothing to lose: close the document directly, without bringing its window
-                // to the front first. This is what makes closing several files at once
-                // (Close All / Close Other Tabs) look like each one flashing to the front
-                // before closing, one after another - skipping it for clean files makes a
-                // bulk close of mostly-saved files close in one smooth step instead.
-                if (!IsModified(doc) && CloseClean(doc)) { Sync(); return; }
-            }
-            catch { }
-            finally { _closingTabs = false; }
-            // Has unsaved changes (or the direct close above didn't apply): go through
-            // Office's own command so it asks about saving as usual.
-            _closingTabs = true;
-            try
-            {
-                ((dynamic)w).Activate();
-                ((dynamic)_app).CommandBars.ExecuteMso("FileClose");
-            }
-            catch { }
-            finally { _closingTabs = false; }
-            Sync();
+            CloseTabs(new List<string> { key });
         }
 
-        // Closes a document with no unsaved changes, without activating its window first.
-        // Returns false (caller falls back to the normal activate-and-ask path) if doc is
-        // null or the app-specific Close call isn't available for some reason.
-        private bool CloseClean(dynamic doc)
+        private bool CloseOne(string key)
         {
+            object w = FindWindow(key);
+            if (w == null || _stopping) return false;
+            object doc = DocOf(w);
             if (doc == null) return false;
-            try
+            if (PinStore.Get(key, PathOf(doc))) return true;
+            // Never suppress a save prompt. Close only the selected view when
+            // multiple windows show the same document.
+            ((dynamic)w).Activate();
+            if (_stopping || KeyOf(((dynamic)_app).ActiveWindow) != key) return false;
+            if (_appName == "Word")
             {
-                if (_defaultExt == ".docx") doc.Close(0);        // wdDoNotSaveChanges - nothing pending anyway
-                else if (_defaultExt == ".xlsx") doc.Close(false);  // SaveChanges:=False
-                else doc.Close();                                 // PowerPoint: no SaveChanges parameter
-                return true;
+                // Target this particular Word view even when two windows share a document.
+                const int wdPromptToSaveChanges = -2;
+                ((dynamic)w).Close(wdPromptToSaveChanges);
             }
-            catch { return false; }
+            else if (_appName == "Excel")
+            {
+                // FileClose closes every view of the workbook. Window.Close without
+                // SaveChanges leaves the decision to Excel for the last view.
+                ((dynamic)w).Close();
+            }
+            else if ((int)((dynamic)doc).Windows.Count > 1)
+            {
+                // FileClose closes the entire presentation, including its other views.
+                ((dynamic)w).Close();
+            }
+            else ((dynamic)_app).CommandBars.ExecuteMso("FileClose");
+            // A cancelled save prompt leaves the window open.
+            List<string> remaining;
+            return TryOpenKeys(out remaining) && !remaining.Contains(key);
         }
 
         // Office draws a new window blank (no ribbon, a loading spinner) while it builds it,
@@ -696,21 +746,40 @@ namespace OfficeTabsLite
         // once the new window's tab strip is ready.
         internal void NewDocument()
         {
+            if (_stopping) return;
             FreezeFrame cover = null;
             if (_settings.GroupTaskbar && _activeKey != null) cover = FreezeFrame.Cover(RootOf(_activeKey));
-            OnNew(null);
-            Sync();
-            if (cover != null) cover.RevealWhenReady();
+            try { OnNew(null); Sync(); }
+            finally { if (cover != null) cover.RevealWhenReady(); }
         }
 
         // ---------- tab strip sync ----------
         private void Sync()
         {
-            if (_factory == null || _app == null) return;
+            if (Busy || _factory == null) return;
+            _syncing = true;
+            try { SyncCore(); }
+            finally { _syncing = false; }
+        }
+
+        private void SyncCore()
+        {
+            // A busy Office host may reject Count or an individual Item call.
+            // An incomplete snapshot must never trigger pane/session cleanup.
+            List<object> windows;
+            if (_appName == "PowerPoint")
+            {
+                // Never group, resize or create editing panes during a slide show.
+                try { if ((int)((dynamic)_app).SlideShowWindows.Count != 0) return; }
+                catch { return; }
+            }
+            if (!TryGetWindows(out windows)) return;
 
             // Pick up changes made in the Center app (every ~5 s).
             if (++_settingsTick % 25 == 0)
             {
+                // An Office window can reject pane creation while still loading.
+                _failed.Clear();
                 TabsSettings latest = TabsSettings.Load();
                 if (!latest.SameAs(_settings))
                 {
@@ -724,24 +793,24 @@ namespace OfficeTabsLite
 
             var items = new List<TabItem>();
             var wins = new Dictionary<string, object>();
-            var claimedFrames = new HashSet<IntPtr>();
-            foreach (object w in GetWindows())
+            foreach (object w in windows)
             {
-                string key = KeyOf(w, claimedFrames);
-                Claim(key, claimedFrames);
-                if (key == null || wins.ContainsKey(key)) continue;
+                string key = KeyOf(w);
+                if (_stopping || key == null || wins.ContainsKey(key)) return;
                 wins[key] = w;
                 var t = new TabItem();
                 t.Key = key;
                 t.Caption = CaptionOf(w);
-                t.Ext = ExtOf(w, _defaultExt);
-                dynamic doc = DocOf(w);
+                object doc = DocOf(w);
+                if (doc == null) return;
+                t.Ext = ExtOf(doc, _defaultExt);
                 t.Path = PathOf(doc);
                 t.Modified = IsModified(doc);
                 t.Color = TabColorStore.Get(key, t.Path);
                 t.Pinned = PinStore.Get(key, t.Path);
                 if (t.Path != null) _lastPath[key] = t.Path;
                 items.Add(t);
+                if (_stopping) return;
                 WatchClose(key);
             }
 
@@ -755,7 +824,21 @@ namespace OfficeTabsLite
                 if (wins.ContainsKey(k)) { _missing.Remove(k); continue; }
                 int gone;
                 _missing.TryGetValue(k, out gone);
-                if (++gone > 5) { _order.Remove(k); _missing.Remove(k); TabColorStore.Forget(k); PinStore.Forget(k); NoteClosed(k, items); }
+                if (++gone > 5)
+                {
+                    _order.Remove(k);
+                    _missing.Remove(k);
+                    _failed.Remove(k);
+                    if (_appName == "Excel" && RootOf(k) != IntPtr.Zero)
+                    {
+                        // A hidden workbook is still open.
+                        _lastPath.Remove(k);
+                        continue;
+                    }
+                    TabColorStore.Forget(k);
+                    PinStore.Forget(k);
+                    NoteClosed(k, items);
+                }
                 else _missing[k] = gone;
             }
             List<TabItem> fresh = items.FindAll(t => !_order.Contains(t.Key));
@@ -764,27 +847,37 @@ namespace OfficeTabsLite
             items.Sort((a, b) => _order.IndexOf(a.Key).CompareTo(_order.IndexOf(b.Key)));
             SaveSession(items);
             foreach (IntPtr root in new List<IntPtr>(_watchers.Keys))
-                if (!Native.IsWindow(root)) { _watchers[root].Release(); _watchers.Remove(root); }
+                if (!Native.IsWindow(root))
+                {
+                    _watchers[root].Release();
+                    _watchers.Remove(root);
+                    _closeAllowed.Remove(root);
+                    _noAnimation.Remove(root);
+                    _taskbarHidden.Remove(root);
+                }
 
             foreach (string key in new List<string>(_panes.Keys))
-                if (!wins.ContainsKey(key)) RemovePane(key);
+                if (!wins.ContainsKey(key) && !_stopping &&
+                    (RootOf(key) == IntPtr.Zero || !_missing.ContainsKey(key))) RemovePane(key);
 
-            if (!_barVisible) return;
+            if (_stopping || !_barVisible) return;
 
             if (_settings.GroupTaskbar) GroupWindows(wins);
 
             foreach (KeyValuePair<string, object> kv in wins)
             {
+                if (_stopping) return;
                 CustomTaskPane pane;
                 if (!_panes.TryGetValue(kv.Key, out pane))
                 {
                     if (_failed.Contains(kv.Key)) continue;
                     pane = CreatePane(kv.Value);
+                    if (_stopping) return;
                     if (pane == null) { _failed.Add(kv.Key); continue; }
                     _panes[kv.Key] = pane;
                 }
                 TabStrip strip = StripOf(pane);
-                if (strip == null) continue;
+                if (_stopping || strip == null || strip.IsDisposed || strip.Disposing) continue;
                 FitHeight(pane, strip);
                 strip.Configure(_settings, _accent);
                 strip.SetTabs(items, kv.Key);
@@ -796,7 +889,7 @@ namespace OfficeTabsLite
         // ---------- document helpers ----------
         // The document behind a window: Word Window.Document, PowerPoint Window.Presentation,
         // Excel Window.Parent (the workbook).
-        private dynamic DocOf(dynamic w)
+        private object DocOf(dynamic w)
         {
             try
             {
@@ -808,23 +901,23 @@ namespace OfficeTabsLite
         }
 
         // Full path of a saved file; null while it has never been saved.
-        private static string PathOf(dynamic doc)
+        private static string PathOf(object doc)
         {
             try
             {
-                if (doc == null || string.IsNullOrEmpty((string)doc.Path)) return null;
-                return (string)doc.FullName;
+                if (doc == null || string.IsNullOrEmpty((string)((dynamic)doc).Path)) return null;
+                return (string)((dynamic)doc).FullName;
             }
             catch { return null; }
         }
 
         // Saved is a bool in Word and Excel and an MsoTriState (-1 = true) in PowerPoint.
-        private static bool IsModified(dynamic doc)
+        private static bool IsModified(object doc)
         {
             try
             {
                 if (doc == null) return false;
-                object saved = doc.Saved;
+                object saved = ((dynamic)doc).Saved;
                 return saved is bool ? !(bool)saved : Convert.ToInt32(saved) == 0;
             }
             catch { return false; }
@@ -833,19 +926,34 @@ namespace OfficeTabsLite
         // ---------- tab menu actions (called by TabStrip) ----------
         internal void SaveTab(string key)
         {
+            if (Busy) return;
+            _changingWindow = true;
+            try { SaveOne(key); }
+            finally { _changingWindow = false; }
+            Sync();
+        }
+
+        private void SaveOne(string key)
+        {
             object w = FindWindow(key);
-            if (w == null) return;
-            dynamic doc = DocOf(w);
+            if (w == null || _stopping) return;
+            object doc = DocOf(w);
+            if (doc == null) return;
             if (PathOf(doc) != null)
             {
-                try { doc.Save(); } catch { }
+                try { ((dynamic)doc).Save(); } catch { }
             }
             else
             {
                 // Never saved: let Office show its own Save As.
-                try { ((dynamic)w).Activate(); ((dynamic)_app).CommandBars.ExecuteMso("FileSave"); } catch { }
+                try
+                {
+                    ((dynamic)w).Activate();
+                    if (!_stopping && KeyOf((object)((dynamic)_app).ActiveWindow) == key)
+                        ((dynamic)_app).CommandBars.ExecuteMso("FileSave");
+                }
+                catch { }
             }
-            Sync();
         }
 
         // Saves the file under a new name in the same folder (same extension), deletes the old
@@ -854,7 +962,7 @@ namespace OfficeTabsLite
         {
             object w = FindWindow(key);
             if (w == null) return;
-            dynamic doc = DocOf(w);
+            object doc = DocOf(w);
             string oldPath = PathOf(doc);
             if (oldPath == null || string.IsNullOrEmpty(newBaseName)) return;
             string dir = Path.GetDirectoryName(oldPath);
@@ -870,6 +978,8 @@ namespace OfficeTabsLite
             try
             {
                 SaveDocAs(doc, newPath);
+                if (!File.Exists(newPath) || !string.Equals(PathOf(doc), newPath, StringComparison.OrdinalIgnoreCase))
+                    return;
                 try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
                 string color = TabColorStore.Get(key, oldPath);
                 if (color != null) { TabColorStore.Set(key, oldPath, null); TabColorStore.Set(key, newPath, color); }
@@ -883,31 +993,42 @@ namespace OfficeTabsLite
             Sync();
         }
 
-        // Word and PowerPoint have SaveAs2 (adds a compatibility-mode option); Excel only has
-        // the older SaveAs. Try the newer one first and fall back rather than branching on app.
-        private static void SaveDocAs(dynamic doc, string newPath)
+        // Do not retry a cancelled Word save with another Save As command.
+        private void SaveDocAs(dynamic doc, string newPath)
         {
-            try { doc.SaveAs2(newPath); return; } catch { }
-            doc.SaveAs(newPath);
+            if (_appName == "Word") doc.SaveAs2(newPath);
+            else doc.SaveAs(newPath);
         }
 
         internal void SaveAll()
         {
-            // Batch-resolved like Sync()'s loop: without this, two same-named PowerPoint
-            // files would both resolve to the first one's key, and the second's changes
-            // would never reach SaveTab.
-            var claimed = new HashSet<IntPtr>();
-            foreach (object w in GetWindows())
+            if (Busy) return;
+            _changingWindow = true;
+            try
             {
-                string key = KeyOf(w, claimed);
-                Claim(key, claimed);
-                if (key != null && IsModified(DocOf(w))) SaveTab(key);
+                foreach (object w in GetWindows())
+                {
+                    if (_stopping) break;
+                    string key = KeyOf(w);
+                    if (key != null && IsModified(DocOf(w))) SaveOne(key);
+                }
             }
+            finally { _changingWindow = false; }
+            Sync();
         }
 
         internal void CloseTabs(List<string> keys)
         {
-            foreach (string key in keys) CloseTab(key);
+            if (Busy) return;
+            _closingTabs = true;
+            try
+            {
+                foreach (string key in keys)
+                    if (_stopping || !CloseOne(key)) break;
+            }
+            catch { /* Office rejected the command. Stop the batch. */ }
+            finally { _closingTabs = false; }
+            Sync();
         }
 
         // New tab order from a drag: the dragged strip's visible order goes first.
@@ -934,7 +1055,13 @@ namespace OfficeTabsLite
         private void WatchClose(string key)
         {
             IntPtr root = RootOf(key);
-            if (root != IntPtr.Zero && !_watchers.ContainsKey(root)) _watchers[root] = new CloseWatcher(this, root);
+            uint pid;
+            if (root == IntPtr.Zero || Native.GetWindowThreadProcessId(root, out pid) != Native.GetCurrentThreadId()
+                || pid != OwnPid) return;
+            CloseWatcher old;
+            if (_watchers.TryGetValue(root, out old) && old.Handle == root) return;
+            var watcher = new CloseWatcher(this, root);
+            if (watcher.Handle == root) _watchers[root] = watcher;
         }
 
         // The user closed a document window (X, Alt+F4, the window menu). With several files
@@ -942,8 +1069,9 @@ namespace OfficeTabsLite
         // "Don't ask me again"). Returns true when the close is taken over.
         internal bool OnWindowClose(IntPtr root, IWin32Window owner)
         {
-            if (_closingTabs || _closeAllowed.Remove(root)) return false;
-            List<string> keys = OpenKeys();
+            if (_stopping || _closingTabs || _closeAllowed.Remove(root)) return false;
+            // Do not call into Office while its window procedure is handling X.
+            List<string> keys = _order.FindAll(k => !_missing.ContainsKey(k));
             string mine = keys.Find(k => RootOf(k) == root);
             // Pinned, regardless of file count or the WindowClose setting: never close via the
             // window's own X without an explicit "close it anyway" confirmation.
@@ -970,18 +1098,29 @@ namespace OfficeTabsLite
 
         private void ConfirmCloseIfPinned(IntPtr root, IWin32Window owner)
         {
-            if (!Native.IsWindow(root)) return;
+            if (owner.Handle != root || !Native.IsWindow(root)) return;
             DialogResult r = MessageBox.Show(owner,
                 "This tab is pinned.\nUnpin it from the tab menu, or click OK to close it anyway.",
                 "Office Tabs Lite", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-            if (r != DialogResult.OK || !Native.IsWindow(root)) return;
-            _closeAllowed.Add(root);
-            Native.PostMessage(root, Native.WM_SYSCOMMAND, new IntPtr(Native.SC_CLOSE), IntPtr.Zero);
+            if (_stopping || owner.Handle != root || r != DialogResult.OK || !Native.IsWindow(root)) return;
+            PostClose(root);
+        }
+
+        private void PostClose(IntPtr root)
+        {
+            if (!_closeAllowed.Add(root)) return;
+            if (!Native.PostMessage(root, Native.WM_SYSCOMMAND, new IntPtr(Native.SC_CLOSE), IntPtr.Zero))
+            {
+                _closeAllowed.Remove(root);
+                _sessionFrozen = false;
+            }
         }
 
         private void DecideClose(IntPtr root, IWin32Window owner, TabsSettings s)
         {
-            List<string> keys = OpenKeys();
+            List<string> keys;
+            if (!TryOpenKeys(out keys)) return;
+            if (_stopping || owner.Handle != root || !keys.Exists(k => RootOf(k) == root)) return;
             CloseAction action = s.WindowClose;
             if (action == CloseAction.Ask)
             {
@@ -992,11 +1131,10 @@ namespace OfficeTabsLite
                     if (ask.DontAsk) { s.WindowClose = action; s.Save(); _settings = s; }
                 }
             }
-            if (!Native.IsWindow(root)) return;
+            if (_stopping || owner.Handle != root || !Native.IsWindow(root)) return;
             if (action == CloseAction.CloseFile)
             {
-                _closeAllowed.Add(root);
-                Native.PostMessage(root, Native.WM_SYSCOMMAND, new IntPtr(Native.SC_CLOSE), IntPtr.Zero);
+                PostClose(root);
                 return;
             }
             _sessionFrozen = true;
@@ -1005,28 +1143,37 @@ namespace OfficeTabsLite
 
         private List<string> OpenKeys()
         {
-            var keys = new List<string>();
-            var claimed = new HashSet<IntPtr>();
-            foreach (object w in GetWindows())
+            List<string> keys;
+            return TryOpenKeys(out keys) ? keys : new List<string>();
+        }
+
+        private bool TryOpenKeys(out List<string> keys)
+        {
+            keys = new List<string>();
+            List<object> windows;
+            if (!TryGetWindows(out windows)) return false;
+            foreach (object w in windows)
             {
-                string k = KeyOf(w, claimed);
-                Claim(k, claimed);
-                if (k != null && !keys.Contains(k)) keys.Add(k);
+                string k = KeyOf(w);
+                if (k == null || keys.Contains(k)) return false;
+                keys.Add(k);
             }
-            return keys;
+            return !_stopping;
         }
 
         // Closes every other file (Office asks about unsaved changes for each), then lets this
         // window close the usual way, which also quits the app. Stops if the user cancels one.
         private void CloseAllFrom(IntPtr root, string mine)
         {
-            List<string> others = OpenKeys();
-            others.Remove(mine);
-            CloseTabs(others);
-            int left = OpenKeys().FindAll(k => k != mine).Count;
-            if (left > 0 || !Native.IsWindow(root)) { _sessionFrozen = false; return; }
-            _closeAllowed.Add(root);
-            Native.PostMessage(root, Native.WM_SYSCOMMAND, new IntPtr(Native.SC_CLOSE), IntPtr.Zero);
+            List<string> keys;
+            if (!TryOpenKeys(out keys) || !keys.Remove(mine)) { _sessionFrozen = false; return; }
+            CloseTabs(keys);
+            if (!TryOpenKeys(out keys) || keys.Count != 1 || keys[0] != mine || RootOf(mine) != root)
+            {
+                _sessionFrozen = false;
+                return;
+            }
+            PostClose(root);
         }
 
         // ---------- keyboard and mouse wheel ----------
@@ -1034,26 +1181,32 @@ namespace OfficeTabsLite
         // and only when there is another file to switch to.
         internal bool OnCtrlTab(bool back)
         {
-            if (!_settings.CtrlTab || !_watchers.ContainsKey(Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT)))
+            if (Busy || !_settings.CtrlTab || !_watchers.ContainsKey(Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT)))
                 return false;
-            if (GetWindows().Count < 2) return false;
+            if (_order.Count - _missing.Count < 2) return false;
             // In a Word table, Ctrl+Tab inserts a literal tab character in the current cell
             // (plain Tab moves between cells) - a longstanding Word shortcut. Don't steal it there.
             if (InWordTableCell()) return false;
-            Later(1, delegate { StepTab(back ? -1 : +1); });
+            IntPtr source = Native.GetForegroundWindow();
+            Later(1, delegate
+            {
+                if (!Busy && Native.GetForegroundWindow() == source) StepTab(back ? -1 : +1);
+            });
             return true;
         }
 
         private bool InWordTableCell()
         {
             if (_defaultExt != ".docx") return false;
+            _checkingSelection = true;
             try
             {
                 const int wdWithInTable = 12;
                 dynamic app = _app;
                 return (bool)app.Selection.Information[wdWithInTable];
             }
-            catch { return false; }
+            catch { return true; } // If selection is unavailable, leave the key to Word.
+            finally { _checkingSelection = false; }
         }
 
         // Next/previous tab in the order shown on the strip.
@@ -1064,7 +1217,8 @@ namespace OfficeTabsLite
             if (keys.Count < 2) return;
             string active = null;
             try { active = KeyOf(((dynamic)_app).ActiveWindow); } catch { }
-            int i = Math.Max(0, keys.IndexOf(active));
+            int i = keys.IndexOf(active);
+            if (i < 0) return;
             ActivateTab(keys[((i + delta) % keys.Count + keys.Count) % keys.Count]);
         }
 
@@ -1097,14 +1251,21 @@ namespace OfficeTabsLite
 
         internal void OpenFile(string path)
         {
-            FileLists.RemoveClosed(_appName, path);
+            if (Busy) return;
             if (!File.Exists(path))
             {
                 MessageBox.Show("This file no longer exists:\n" + path, "Office Tabs Lite",
                                 MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            try { OpenInApp(path); } catch { }
+            _changingWindow = true;
+            try
+            {
+                OpenInApp(path);
+                FileLists.RemoveClosed(_appName, path);
+            }
+            catch { }
+            finally { _changingWindow = false; }
             Sync();
         }
 
@@ -1284,7 +1445,7 @@ namespace OfficeTabsLite
         private void RestoreTaskbar()
         {
             if (_taskbar != null)
-                foreach (IntPtr root in _taskbarHidden)
+                foreach (IntPtr root in new List<IntPtr>(_taskbarHidden))
                     if (Native.IsWindow(root)) { try { _taskbar.AddTab(root); } catch { } }
             _taskbarHidden.Clear();
             _activeKey = null;
@@ -1312,9 +1473,10 @@ namespace OfficeTabsLite
 
         private CustomTaskPane CreatePane(object window)
         {
+            CustomTaskPane p = null;
             try
             {
-                CustomTaskPane p = _factory.CreateCTP(StripProgId, "Tabs", window);
+                p = _factory.CreateCTP(StripProgId, "Tabs", window);
                 p.DockPosition = _settings.Position == BarPosition.Bottom
                     ? MsoCTPDockPosition.msoCTPDockPositionBottom : MsoCTPDockPosition.msoCTPDockPositionTop;
                 p.DockPositionRestrict = MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNoChange;
@@ -1322,7 +1484,11 @@ namespace OfficeTabsLite
                 p.Visible = true;
                 return p;
             }
-            catch { return null; }
+            catch
+            {
+                if (!_stopping && p != null) try { p.Delete(); } catch { }
+                return null;
+            }
         }
 
         private static TabStrip StripOf(CustomTaskPane pane)
@@ -1335,8 +1501,10 @@ namespace OfficeTabsLite
             CustomTaskPane pane;
             if (_panes.TryGetValue(key, out pane))
             {
-                try { pane.Delete(); } catch { }
                 _panes.Remove(key);
+                // Office destroys a closed window's pane itself.
+                if (RootOf(key) != IntPtr.Zero)
+                    try { pane.Delete(); } catch { }
             }
         }
 
@@ -1354,100 +1522,135 @@ namespace OfficeTabsLite
         // ---------- helpers (all defensive; must never throw into Office) ----------
         private List<object> GetWindows()
         {
-            var list = new List<object>();
-            try
-            {
-                dynamic app = _app;
-                dynamic wins = app.Windows;
-                int n = (int)wins.Count;
-                for (int i = 1; i <= n; i++) list.Add(wins[i]);
-            }
-            catch { }
-            return list;
+            List<object> windows;
+            return TryGetWindows(out windows) ? windows : new List<object>();
         }
 
-        // Resolves every open window's key together, so two PowerPoint presentations that
-        // happen to share a file name (opened from different folders) get distinct frame
-        // windows instead of both matching the first one found (see KeyOf/FrameByCaption).
+        private bool TryGetWindows(out List<object> windows)
+        {
+            windows = new List<object>();
+            if (_stopping || _app == null) return false;
+            try
+            {
+                if (_appName == "Excel" && !(bool)((dynamic)_app).Ready) return false;
+                dynamic wins = ((dynamic)_app).Windows;
+                int n = (int)wins.Count;
+                for (int i = 1; i <= n; i++)
+                {
+                    object w = wins[i];
+                    if (w == null || _stopping) return false;
+                    // Excel includes hidden workbooks (including PERSONAL.XLSB).
+                    // Never target them from the strip, ribbon or batch commands.
+                    if (_appName == "Excel" && !(bool)((dynamic)w).Visible) continue;
+                    windows.Add(w);
+                }
+                return !_stopping && (int)wins.Count == n;
+            }
+            catch { return false; }
+        }
+
         private object FindWindow(string key)
         {
-            var claimed = new HashSet<IntPtr>();
+            if (string.IsNullOrEmpty(key)) return null;
             foreach (object w in GetWindows())
-            {
-                string k = KeyOf(w, claimed);
-                if (k == key) return w;
-                Claim(k, claimed);
-            }
+                if (KeyOf(w) == key) return w;
             return null;
         }
 
-        private static void Claim(string key, HashSet<IntPtr> claimed)
-        {
-            long h;
-            if (key != null && long.TryParse(key, out h)) claimed.Add(new IntPtr(h));
-        }
-
-        private static string KeyOf(dynamic w, HashSet<IntPtr> claimed = null)
-        {
-            try { long h = Convert.ToInt64(w.Hwnd); if (h > 0) return h.ToString(); } catch { }
-            // PowerPoint's document windows expose no handle: find their frame window
-            // (class PPTFrameClass, title "<caption> - PowerPoint") in this process. Two
-            // presentations with the same file name (different folders) share a caption;
-            // `claimed` excludes frames already assigned to another window in this same
-            // pass so they resolve to distinct windows instead of both matching the first.
-            string caption = null;
-            try { caption = CaptionOf(w); } catch { }
-            if (caption == null) return null;
-            // No frame yet (window still opening): skip it this round rather than giving it a
-            // temporary key, which would make its tab jump and its pane be recreated.
-            IntPtr frame = FrameByCaption(caption, claimed);
-            return frame != IntPtr.Zero ? frame.ToInt64().ToString() : null;
-        }
-
         private static readonly uint OwnPid = (uint)Process.GetCurrentProcess().Id;
+        private readonly uint _framePid;
 
-        private static IntPtr FrameByCaption(string caption, HashSet<IntPtr> exclude = null)
+        public Connect() : this(OwnPid) { }
+        internal Connect(uint framePid) { _framePid = framePid; }
+
+        // Each PowerPoint editing frame has an mdiClass child exposing its
+        // DocumentWindow via OBJID_NATIVEOM. Captions and Z-order are ambiguous.
+        // Cache only handles, never a strong reference to a closed presentation.
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Frame> _frames =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<object, Frame>();
+        private sealed class Frame
         {
-            IntPtr found = IntPtr.Zero;
-            var text = new System.Text.StringBuilder(512);
-            Native.EnumWindows(delegate (IntPtr h, IntPtr l)
+            internal IntPtr Root, Child;
+        }
+
+        internal string KeyOf(object w)
+        {
+            if (w == null || _stopping) return null;
+            if (_appName != "PowerPoint")
             {
-                if (exclude != null && exclude.Contains(h)) return true;
+                try { long h = Convert.ToInt64(((dynamic)w).Hwnd); return h > 0 ? h.ToString() : null; }
+                catch { return null; }
+            }
+            Frame cached;
+            if (_frames.TryGetValue(w, out cached))
+            {
+                if (Native.GetAncestor(cached.Child, Native.GA_ROOT) == cached.Root)
+                    return cached.Root.ToInt64().ToString();
+                _frames.Remove(w);
+            }
+            var candidates = new List<Frame>();
+            var name = new System.Text.StringBuilder(64);
+            Native.EnumWindows(delegate(IntPtr root, IntPtr unused)
+            {
                 uint pid;
-                Native.GetWindowThreadProcessId(h, out pid);
-                if (pid != OwnPid) return true;
-                // Only the document frame: PowerPoint also has hidden helper windows with
-                // the same title, which would make the key flip between windows.
-                text.Length = 0;
-                Native.GetClassName(h, text, text.Capacity);
-                if (text.ToString() != "PPTFrameClass") return true;
-                text.Length = 0;
-                Native.GetWindowText(h, text, text.Capacity);
-                string t = text.ToString();
-                if (t == caption || t.StartsWith(caption + " - ", StringComparison.Ordinal)) { found = h; return false; }
+                Native.GetWindowThreadProcessId(root, out pid);
+                if (pid != _framePid) return true;
+                Native.GetClassName(root, name, name.Capacity);
+                if (name.ToString() != "PPTFrameClass") return true;
+                Native.EnumChildWindows(root, delegate(IntPtr child, IntPtr data)
+                {
+                    Native.GetClassName(child, name, name.Capacity);
+                    if (name.ToString() != "mdiClass") return true;
+                    candidates.Add(new Frame { Root = root, Child = child });
+                    return true;
+                }, IntPtr.Zero);
                 return true;
             }, IntPtr.Zero);
-            return found;
+
+            // Keep COM calls outside the native enumeration callbacks.
+            Guid dispatch = new Guid("00020400-0000-0000-C000-000000000046");
+            // NativeOM may return a different COM proxy for the same view.
+            // FullName separates equal file names, Caption separates :1/:2 views.
+            string path, caption;
+            try
+            {
+                path = (string)((dynamic)w).Presentation.FullName;
+                caption = (string)((dynamic)w).Caption;
+            }
+            catch { return null; }
+            if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(caption)) return null;
+            Frame match = null;
+            foreach (Frame frame in candidates)
+            {
+                if (_stopping) break;
+                object view;
+                try
+                {
+                    if (Native.AccessibleObjectFromWindow(frame.Child, 0xfffffff0, ref dispatch, out view) != 0 ||
+                        view == null) continue;
+                    if (!object.ReferenceEquals(view, w) &&
+                        ((string)((dynamic)view).Caption != caption ||
+                         (string)((dynamic)view).Presentation.FullName != path)) continue;
+                }
+                catch { continue; }
+                if (_stopping || Native.GetAncestor(frame.Child, Native.GA_ROOT) != frame.Root) return null;
+                if (match != null && match.Root != frame.Root) return null;
+                match = frame;
+            }
+            if (match == null || _stopping) return null;
+            _frames.GetValue(w, delegate(object ignored) { return match; });
+            return match.Root.ToInt64().ToString();
         }
 
-        // Extension of the window's file (Word: Document, PowerPoint: Presentation,
-        // Excel: the window's parent Workbook); unsaved files get the app's default.
-        private static string ExtOf(dynamic w, string fallback)
+        // Reuse the document already fetched for this window. Probing other
+        // Office applications' properties caused exceptions on every refresh.
+        private static string ExtOf(object doc, string fallback)
         {
             string name = null;
-            try { name = (string)w.Document.Name; } catch { }
-            if (name == null) try { name = (string)w.Presentation.Name; } catch { }
-            if (name == null) try { name = (string)w.Parent.Name; } catch { }
+            try { name = (string)((dynamic)doc).Name; } catch { }
             string ext = null;
             try { ext = Path.GetExtension(name ?? ""); } catch { }
             return string.IsNullOrEmpty(ext) ? fallback : ext.ToLowerInvariant();
-        }
-
-        private List<string> CollectLabels()
-        {
-            var labels = new List<string>();
-            foreach (var w in GetWindows()) labels.Add(CaptionOf(w));
-            return labels;
         }
 
         private static string CaptionOf(dynamic w)
@@ -1458,45 +1661,23 @@ namespace OfficeTabsLite
             return "(document)";
         }
 
-        private int ActiveIndex()
-        {
-            try
-            {
-                dynamic app = _app;
-                string active = CaptionOf(app.ActiveWindow);
-                var wins = GetWindows();
-                for (int i = 0; i < wins.Count; i++)
-                    if (CaptionOf(wins[i]) == active) return i;
-            }
-            catch { }
-            return 0;
-        }
-
-        private void ActivateAt(int index)
-        {
-            try
-            {
-                var wins = GetWindows();
-                if (index >= 0 && index < wins.Count)
-                    ((dynamic)wins[index]).Activate();
-            }
-            catch { }
-        }
-
         private void Step(int delta)
         {
-            var wins = GetWindows();
-            int n = wins.Count;
-            if (n == 0) return;
-            int cur = ActiveIndex();
-            int next = ((cur + delta) % n + n) % n;
-            ActivateAt(next);
+            if (Busy) return;
+            var keys = OpenKeys();
+            if (keys.Count < 2) return;
+            string active;
+            try { active = KeyOf((object)((dynamic)_app).ActiveWindow); }
+            catch { return; }
+            int current = keys.IndexOf(active);
+            if (current < 0) return;
+            ActivateTab(keys[(current + delta + keys.Count) % keys.Count]);
             Invalidate();
         }
 
         private void Invalidate()
         {
-            try { if (_ribbon != null) _ribbon.Invalidate(); } catch { }
+            try { if ((object)_ribbon != null) _ribbon.Invalidate(); } catch { }
         }
     }
 
@@ -1744,7 +1925,7 @@ namespace OfficeTabsLite
                     hbitmap = shot.GetHbitmap();
                 }
                 var f = new FreezeFrame();
-                f.Open(bounds, hbitmap);
+                try { f.Open(bounds, hbitmap); } catch { f.Finish(); throw; }
                 return f;
             }
             catch { return null; }
@@ -1845,6 +2026,20 @@ namespace OfficeTabsLite
         // so the animation also plays in the strip of the newly opened window.
         private const double GrowMs = 280;
         private static readonly Dictionary<string, DateTime> FirstSeen = new Dictionary<string, DateTime>();
+        private Timer _newTimer;
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_newTimer != null) { _newTimer.Dispose(); _newTimer = null; }
+                _animTimer.Dispose();
+                _tip.Dispose();
+                _tabFont.Dispose();
+                _activeFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
         private readonly Timer _animTimer = new Timer();
         private bool _shownFull;   // this strip has been painted at its full height at least once
 
@@ -2008,12 +2203,14 @@ namespace OfficeTabsLite
             NoteNewTabs();
             Relayout();
 
-            var wait = new Timer();
+            var wait = _newTimer = new Timer();
             wait.Interval = (int)GrowMs;
             wait.Tick += delegate
             {
                 wait.Stop();
                 wait.Dispose();
+                _newTimer = null;
+                if (IsDisposed || Disposing || host != Connect.Current) return;
                 NoAnimUntil = DateTime.UtcNow.AddMilliseconds(1500);
                 _placeholder = null;
                 if (host != null) { try { host.NewDocument(); } catch { } }
@@ -2301,7 +2498,12 @@ namespace OfficeTabsLite
             }
             menu.Items.Add(colors);
 
-            menu.Closed += delegate { BeginInvoke(new MethodInvoker(menu.Dispose)); };
+            menu.Closed += delegate
+            {
+                // The owner may already have lost its handle during Office shutdown.
+                try { BeginInvoke(new MethodInvoker(menu.Dispose)); }
+                catch (InvalidOperationException) { menu.Dispose(); }
+            };
             menu.Show(this, at);
         }
 

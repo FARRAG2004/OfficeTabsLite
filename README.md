@@ -28,7 +28,7 @@ The full illustrated guide (Arabic) is in [guide/OfficeTabsLite-Guide.html](guid
 
 ## Install
 
-Download `OfficeTabsLite-Setup.exe` from the Releases page, close Office, and run it.
+Close Word, Excel and PowerPoint, then run the [latest OfficeTabsLite-Setup.exe](https://github.com/FARRAG2004/OfficeTabsLite/releases/latest/download/OfficeTabsLite-Setup.exe). Choose **Yes** to update an existing installation.
 Uninstall from Settings > Apps, or run the setup again and choose **No**.
 
 ## Build from source
@@ -48,6 +48,10 @@ Output goes to `build\` (add-in DLL and Center) and `dist\` (installer).
 | `src/Installer.cs` | Self-contained installer (embeds the DLL and the Center) |
 | `src/build.ps1` | Build script |
 | `src/make-icon.ps1` | Generates `assets/OfficeTabsLite.ico` |
+
+## Testing
+
+See [stability checks](tests/README.md) for automated checks and smoke tests in Excel, Word and PowerPoint.
 
 ## Disclaimer
 
